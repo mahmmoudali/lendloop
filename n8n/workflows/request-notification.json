@@ -1,0 +1,555 @@
+{
+  "id": "lendloopRequests",
+  "name": "LendLoop - Request notification",
+  "nodes": [
+    {
+      "id": "bcab5646-8d05-5b1f-990c-cb107950daa6",
+      "name": "Note -40",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -320
+      ],
+      "parameters": {
+        "content": "## Request notification\nConvex calls this webhook when a loan is created or changes status.\n\n1. Check the signature over the raw body\n2. Answer 202 so Convex is not kept waiting\n3. Claim the event, so a repeated webhook sends nothing\n4. Send, then write the result back",
+        "width": 560,
+        "height": 250
+      }
+    },
+    {
+      "id": "dbccd4d0-cf25-53c7-a46f-1ef82161c4f9",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "6f1f4a1e-3a7c-4e0e-9d55-1f2f0d6b7a10"
+    },
+    {
+      "id": "cbb77b93-dcbc-5e41-8165-1fd483f8c0f2",
+      "name": "Read raw body",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "operation": "text",
+        "binaryPropertyName": "data",
+        "destinationKey": "rawBody",
+        "options": {
+          "keepSource": "json"
+        }
+      }
+    },
+    {
+      "id": "d420077d-0bac-5475-a696-b9b51cd4d4a1",
+      "name": "Compute expected signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.headers['x-lendloop-timestamp'] }}.loan-event.{{ $json.rawBody }}",
+        "dataPropertyName": "expectedSignature",
+        "encoding": "hex"
+      },
+      "credentials": {
+        "crypto": {
+          "id": "lendloopFromConvex",
+          "name": "LendLoop Convex to n8n"
+        }
+      }
+    },
+    {
+      "id": "f1d93240-9c40-56c5-a2d6-89c6907bc7d2",
+      "name": "Check signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "// No secret in here: the expected signature comes from the Crypto node.\nconst { headers, rawBody, expectedSignature } = $json;\nconst received = String(headers['x-lendloop-signature'] ?? '');\nconst age = Math.abs(Date.now() / 1000 - Number(headers['x-lendloop-timestamp']));\n\n// Compare every character, so timing says nothing about where they differ.\nlet difference = received.length ^ expectedSignature.length;\nfor (let i = 0; i < expectedSignature.length; i++) {\n  difference |= received.charCodeAt(i) ^ expectedSignature.charCodeAt(i);\n}\n\nconst valid = difference === 0 && age <= 300;\nreturn { json: valid ? { valid, event: JSON.parse(rawBody) } : { valid } };"
+      }
+    },
+    {
+      "id": "5f0ce755-dd25-5846-b0cd-53be4a431a4d",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9d2bca21-87b7-58a8-aedf-8febee624253",
+      "name": "Reject with 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "8ef2b075-3771-557e-8064-a6c2e565a5c0",
+      "name": "Accept with 202",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "95bff3d7-de8f-588b-a427-d7a38b349b9e",
+      "name": "Claim event",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "lendloopConvexCall"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "operation": "event-claim",
+            "payload": "={{ { eventId: $('Check signature').item.json.event.eventId, executionId: $execution.id } }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "operation",
+              "displayName": "operation",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "type": "object",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "7d3fdb69-2683-5d2a-9558-21bcdaa25f3d",
+      "name": "Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.claimed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2e074457-caa6-5121-8e81-787de475140e",
+      "name": "Write message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const { eventId, type, recipient, loan, requesterFirstName } = $('Check signature').item.json.event;\nconst dates = loan.startDate === loan.endDate\n  ? `on ${loan.startDate}`\n  : `from ${loan.startDate} to ${loan.endDate}`;\nconst messages = {\n  loan_requested: [\n    `New request: ${loan.toolName}`,\n    `${requesterFirstName} would like to borrow your ${loan.toolName} ${dates}. Approve or decline it under Incoming requests.`,\n  ],\n  loan_approved: [\n    `Approved: ${loan.toolName}`,\n    `You can borrow the ${loan.toolName} ${dates}.`,\n  ],\n  loan_declined: [\n    `Declined: ${loan.toolName}`,\n    `Your request for the ${loan.toolName} ${dates} was declined.`,\n  ],\n  loan_cancelled: [\n    `Cancelled: ${loan.toolName}`,\n    `The request for your ${loan.toolName} ${dates} was cancelled.`,\n  ],\n  loan_returned: [\n    `Returned: ${loan.toolName}`,\n    `The lender confirmed that the ${loan.toolName} is back. Thanks for returning it.`,\n  ],\n};\nconst message = messages[type];\nif (!message) throw new Error(`Unknown event type: ${type}`);\nreturn {\n  json: {\n    eventId,\n    to: recipient.email,\n    subject: message[0],\n    text: `Hi ${recipient.firstName},\\n\\n${message[1]}\\n\\nLendLoop`,\n  },\n};"
+      }
+    },
+    {
+      "id": "01df33bb-be32-56c1-ad3c-ed33ffe06341",
+      "name": "Send email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "fromEmail": "LendLoop <no-reply@lendloop.example>",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "lendloopSmtp0001",
+          "name": "LendLoop SMTP"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "6c9eb779-18c8-547a-b1e5-6310ca5b1db6",
+      "name": "Write back sent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2220,
+        -100
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "lendloopConvexCall"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "operation": "event-result",
+            "payload": "={{ { eventId: $('Check signature').item.json.event.eventId, executionId: $execution.id, outcome: 'sent' } }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "operation",
+              "displayName": "operation",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "type": "object",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "670504fb-dd3c-5a77-b396-6cfb2863a595",
+      "name": "Write back failed",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2220,
+        100
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "lendloopConvexCall"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "operation": "event-result",
+            "payload": "={{ { eventId: $('Check signature').item.json.event.eventId, executionId: $execution.id, outcome: 'failed', error: 'The email could not be sent' } }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "operation",
+              "displayName": "operation",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "type": "object",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "d49edef9-c4c5-5044-a649-186da45be90a",
+      "name": "Fail this run",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2440,
+        100
+      ],
+      "parameters": {
+        "errorMessage": "The notification email could not be sent. Convex will retry it."
+      }
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Read raw body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read raw body": {
+      "main": [
+        [
+          {
+            "node": "Compute expected signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute expected signature": {
+      "main": [
+        [
+          {
+            "node": "Check signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Accept with 202",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject with 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept with 202": {
+      "main": [
+        [
+          {
+            "node": "Claim event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim event": {
+      "main": [
+        [
+          {
+            "node": "Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claimed?": {
+      "main": [
+        [
+          {
+            "node": "Write message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write message": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "Write back sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write back failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write back failed": {
+      "main": [
+        [
+          {
+            "node": "Fail this run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "errorWorkflow": "lendloopErrorFlow"
+  },
+  "pinData": {},
+  "active": false
+}

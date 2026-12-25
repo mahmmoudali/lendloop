@@ -1,0 +1,191 @@
+{
+  "id": "lendloopConvexCall",
+  "name": "LendLoop - Signed Convex call",
+  "nodes": [
+    {
+      "id": "e83c62fc-174e-5c41-bf8a-2d89cbfc5326",
+      "name": "Note -40",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -340
+      ],
+      "parameters": {
+        "content": "## Signed Convex call\nThe only place that talks to Convex. Signs `timestamp.operation.body` with the **LendLoop n8n to Convex** credential.\n\n`convexSiteUrl` is not a secret. `npm run n8n:setup` fills it in.\n\nThis workflow has **no error workflow on purpose**. Its callers report failures. If it reported its own, a Convex outage would make the error workflow trigger itself forever.",
+        "width": 560,
+        "height": 290
+      }
+    },
+    {
+      "id": "bcf1800f-6245-50de-b888-b1a0fe0ac2b3",
+      "name": "When called by a LendLoop workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "operation"
+            },
+            {
+              "name": "payload",
+              "type": "object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "26bb9efe-263a-501a-b310-d3a029f6f49c",
+      "name": "Build request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "convexSiteUrl",
+              "type": "string",
+              "value": "http://host.docker.internal:3211"
+            },
+            {
+              "id": "a2",
+              "name": "operation",
+              "type": "string",
+              "value": "={{ $json.operation }}"
+            },
+            {
+              "id": "a3",
+              "name": "timestamp",
+              "type": "string",
+              "value": "={{ Math.floor(Date.now() / 1000).toString() }}"
+            },
+            {
+              "id": "a4",
+              "name": "body",
+              "type": "string",
+              "value": "={{ JSON.stringify($json.payload) }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "306d65e0-cd44-5213-9a50-091dd92c6192",
+      "name": "Sign request",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.timestamp }}.{{ $json.operation }}.{{ $json.body }}",
+        "dataPropertyName": "signature",
+        "encoding": "hex"
+      },
+      "credentials": {
+        "crypto": {
+          "id": "lendloopToConvex",
+          "name": "LendLoop n8n to Convex"
+        }
+      }
+    },
+    {
+      "id": "8d9645cb-6179-58dc-b23a-500dca6b7a2f",
+      "name": "Call Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.convexSiteUrl }}/automation/{{ $json.operation }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "When called by a LendLoop workflow": {
+      "main": [
+        [
+          {
+            "node": "Build request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build request": {
+      "main": [
+        [
+          {
+            "node": "Sign request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign request": {
+      "main": [
+        [
+          {
+            "node": "Call Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "active": false
+}
