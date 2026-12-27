@@ -36,6 +36,7 @@ export const startReminderRun = internalMutation({
         q.eq("status", "approved").lt("endDate", today),
       );
     for await (const loan of overdue) {
+      if (!isOverdue(loan, today)) continue;
       const dedupeKey = `${loan._id}:overdue_reminder:${today}`;
       const existing = await ctx.db
         .query("automationEvents")

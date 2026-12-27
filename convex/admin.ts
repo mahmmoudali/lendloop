@@ -20,12 +20,65 @@ export const listLoans = adminQuery({
           startDate: loan.startDate,
           endDate: loan.endDate,
           status: loan.status,
+          returnReported: loan.returnReportedAt !== undefined,
+          listedTotalCents: loan.listedTotalCents ?? 0,
+          totalCents: loan.totalCents ?? 0,
           ownerName: firstName(owner?.name),
           borrowerName: firstName(borrower?.name),
           activity: await recentActivity(ctx, loan._id),
         };
       }),
     );
+  },
+});
+
+/** Ratings nobody has checked yet, then the most recent decisions. */
+export const listRatings = adminQuery({
+  args: {},
+  handler: async (ctx) => {
+    const byReview = (review: "new" | "kept" | "removed", limit: number) =>
+      ctx.db
+        .query("loans")
+        .withIndex("by_rating_review", (q) => q.eq("ratingReview", review))
+        .order("desc")
+        .take(limit);
+    const loans = [
+      ...(await byReview("new", 50)),
+      ...(await byReview("removed", 20)),
+      ...(await byReview("kept", 20)),
+    ];
+    return await Promise.all(
+      loans.map(async (loan) => {
+        const owner = await ctx.db.get("users", loan.ownerId);
+        const borrower = await ctx.db.get("users", loan.borrowerId);
+        return {
+          _id: loan._id,
+          toolName: loan.toolName,
+          ownerName: firstName(owner?.name),
+          borrowerName: firstName(borrower?.name),
+          rating: loan.rating ?? 0,
+          note: loan.ratingNote ?? null,
+          review: loan.ratingReview ?? "new",
+          returnedAt: loan.returnedAt ?? loan._creationTime,
+        };
+      }),
+    );
+  },
+});
+
+/** A removed rating no longer counts, but stays on record. */
+export const reviewRating = adminMutation({
+  args: {
+    loanId: v.id("loans"),
+    decision: v.union(v.literal("kept"), v.literal("removed")),
+  },
+  handler: async (ctx, args) => {
+    const loan = await ctx.db.get("loans", args.loanId);
+    if (loan?.rating === undefined) {
+      throw appError("NOT_FOUND", "That rating no longer exists.");
+    }
+    await ctx.db.patch("loans", loan._id, { ratingReview: args.decision });
+    return null;
   },
 });
 

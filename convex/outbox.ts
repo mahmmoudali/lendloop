@@ -12,7 +12,7 @@ import {
 import { utcToday } from "./lib/dates";
 import { firstName } from "./lib/names";
 import { signedHeaders } from "./lib/signing";
-import type { EventType } from "./validators";
+import type { EventType, LoanStatus } from "./validators";
 
 /**
  * Delivery of loan notifications to n8n.
@@ -50,6 +50,23 @@ export async function enqueueEvent(
   await ctx.scheduler.runAfter(0, internal.outbox.dispatch, { eventId });
 }
 
+/**
+ * The one way to change a loan's status. The change, the borrower's unread
+ * mark and the notification are saved together, so no path can forget one.
+ */
+export async function transitionLoan(
+  ctx: MutationCtx,
+  loanId: Id<"loans">,
+  change: Partial<Doc<"loans">> & { status: LoanStatus },
+  event: NotificationType,
+) {
+  await ctx.db.patch("loans", loanId, {
+    ...change,
+    borrowerUnread: RECIPIENT[event] === "borrower",
+  });
+  await enqueueEvent(ctx, loanId, event);
+}
+
 /** What the two people on a loan may see: no error details, no recipient. */
 export async function recentActivity(ctx: QueryCtx, loanId: Id<"loans">) {
   const events = await ctx.db
@@ -71,13 +88,16 @@ const RECIPIENT: Record<NotificationType, "owner" | "borrower"> = {
   loan_cancelled: "owner",
   loan_approved: "borrower",
   loan_declined: "borrower",
+  loan_return_reported: "owner",
+  loan_return_rejected: "borrower",
   loan_returned: "borrower",
 };
 
 /**
  * Builds the webhook payload: one recipient and the facts for one short
- * message. The other person's first name is included only for a new request,
- * the one message that needs it.
+ * message. The other person's first name is included only where the
+ * lender needs to know who it is about, and the price only where it matters. Pickup
+ * notes can hold an address, so they stay in the app.
  */
 export const getPayload = internalQuery({
   args: { eventId: v.id("automationEvents") },
@@ -95,9 +115,11 @@ export const getPayload = internalQuery({
     );
     if (!recipient) return null;
     const requester =
-      event.type === "loan_requested"
+      event.type === "loan_requested" || event.type === "loan_return_reported"
         ? await ctx.db.get("users", loan.borrowerId)
         : null;
+    const showsPrice =
+      event.type === "loan_requested" || event.type === "loan_approved";
     return {
       eventId: event._id,
       type: event.type,
@@ -109,6 +131,7 @@ export const getPayload = internalQuery({
         toolName: loan.toolName,
         startDate: loan.startDate,
         endDate: loan.endDate,
+        ...(showsPrice && { totalCents: loan.totalCents ?? 0 }),
       },
       ...(requester && { requesterFirstName: firstName(requester.name) }),
     };
@@ -214,5 +237,11 @@ export const sweepStale = internalMutation({
 });
 
 export function isOverdue(loan: Doc<"loans"> | null, today = utcToday()) {
-  return loan?.status === "approved" && loan.endDate < today;
+  // While the lender still has to confirm a return, reminding the borrower
+  // makes no sense. If the lender says it never arrived, reminders resume.
+  return (
+    loan?.status === "approved" &&
+    loan.endDate < today &&
+    loan.returnReportedAt === undefined
+  );
 }

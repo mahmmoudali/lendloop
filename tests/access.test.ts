@@ -47,6 +47,24 @@ describe("signed out", () => {
 });
 
 describe("users", () => {
+  test("without a name in Clerk choose one, and keep it", async () => {
+    const as = t.withIdentity({ subject: "Nia", email: "nia@example.com" });
+    await as.mutation(api.users.ensure);
+    expect(await as.query(api.users.me)).toMatchObject({ needsName: true });
+
+    for (const name of [" ", "x".repeat(41), "nia@example.com"]) {
+      await expect(as.mutation(api.users.setName, { name })).rejects.toEqual(
+        errorCode("INVALID"),
+      );
+    }
+    await as.mutation(api.users.setName, { name: " Nia  Stone " });
+    await as.mutation(api.users.ensure);
+    expect(await as.query(api.users.me)).toMatchObject({
+      name: "Nia Stone",
+      needsName: false,
+    });
+  });
+
   test("cannot join with an unverified email", async () => {
     const as = t.withIdentity({
       subject: "Eve",

@@ -6,6 +6,7 @@ import {
   eventStatusValidator,
   eventTypeValidator,
   loanStatusValidator,
+  ratingReviewValidator,
   roleValidator,
 } from "./validators";
 
@@ -27,6 +28,13 @@ export default defineSchema({
     category: categoryValidator,
     condition: conditionValidator,
     description: v.string(),
+    /** US cents. Absent on older listings, which count as free. */
+    dailyPriceCents: v.optional(v.number()),
+    /**
+     * Lowest daily price the owner accepts. Absent means no offers. Private
+     * to the owner: never return it to anyone else.
+     */
+    minDailyPriceCents: v.optional(v.number()),
   })
     .index("by_owner", ["ownerId"])
     .index("by_category", ["category"]),
@@ -43,10 +51,30 @@ export default defineSchema({
     endDate: v.string(),
     status: loanStatusValidator,
     returnedAt: v.optional(v.number()),
+    /** The borrower says it is back; the lender has not confirmed yet. */
+    returnReportedAt: v.optional(v.number()),
+    /** The lender answered "not received" to the latest report. */
+    returnRejected: v.optional(v.boolean()),
+    /** 1 to 5, from the lender about the borrower. */
+    rating: v.optional(v.number()),
+    /** Only for the lender and admins, never shown to the borrower. */
+    ratingNote: v.optional(v.string()),
+    ratingReview: v.optional(ratingReviewValidator),
+    /** Prices are fixed when requested, so later edits don't change a deal. */
+    listedTotalCents: v.optional(v.number()),
+    totalCents: v.optional(v.number()),
+    /** From lender to borrower. Nobody else may read it, admins included. */
+    pickupNote: v.optional(v.string()),
+    /** The status changed and the borrower has not looked yet. */
+    borrowerUnread: v.optional(v.boolean()),
   })
     .index("by_tool_and_status", ["toolId", "status"])
     .index("by_owner", ["ownerId"])
+    .index("by_owner_and_status", ["ownerId", "status"])
     .index("by_borrower", ["borrowerId"])
+    .index("by_borrower_and_status", ["borrowerId", "status"])
+    .index("by_rating_review", ["ratingReview"])
+    .index("by_borrower_and_unread", ["borrowerId", "borrowerUnread"])
     .index("by_status_and_end", ["status", "endDate"]),
 
   /**

@@ -1,12 +1,9 @@
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
+import { clerkMiddleware } from "@clerk/nextjs/server";
 
-const isBoard = createRouteMatcher(["/board(.*)"]);
-
-// Sends signed-out visitors to sign-in. This is for convenience: the real
-// access checks are in the Convex functions (convex/lib/functions.ts).
-export default clerkMiddleware(async (auth, request) => {
-  if (isBoard(request)) await auth.protect();
-});
+// Makes the session available to the app. app/board/layout.tsx asks for a
+// signed-in user, and the real access checks are in the Convex functions
+// (convex/lib/functions.ts).
+export default clerkMiddleware();
 
 export const config = {
   matcher: [

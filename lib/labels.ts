@@ -36,6 +36,8 @@ const EVENT_LABELS: Record<EventType, string> = {
   loan_approved: "Approval notification",
   loan_declined: "Decline notification",
   loan_cancelled: "Cancellation notification",
+  loan_return_reported: "Return notice",
+  loan_return_rejected: "Missing tool notice",
   loan_returned: "Return confirmation",
   overdue_reminder: "Reminder",
 };

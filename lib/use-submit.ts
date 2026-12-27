@@ -3,7 +3,7 @@
 import { ConvexError } from "convex/values";
 import { useState } from "react";
 
-function errorMessage(error: unknown) {
+export function errorMessage(error: unknown) {
   if (error instanceof ConvexError) {
     const data = error.data as { message?: string };
     if (data.message) return data.message;

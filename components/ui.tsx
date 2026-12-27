@@ -3,9 +3,9 @@
 import { useEffect, useId, useRef } from "react";
 
 const BUTTON_STYLES = {
-  primary: "bg-pine text-white hover:bg-pine-dark",
+  primary: "bg-brand text-white hover:bg-brand-dark",
   secondary: "border border-line bg-surface hover:border-muted",
-  danger: "border border-line bg-surface text-brick hover:border-brick",
+  danger: "border border-brick/40 bg-surface text-brick hover:border-brick",
 };
 
 export function buttonClass(variant: keyof typeof BUTTON_STYLES = "primary") {
@@ -21,7 +21,8 @@ export function Button({
 }
 
 const BADGE_STYLES = {
-  green: "bg-pine-soft text-pine-dark",
+  brand: "bg-brand-soft text-brand-dark",
+  green: "bg-green-soft text-green",
   amber: "bg-amber-soft text-amber",
   red: "bg-brick-soft text-brick",
   gray: "bg-line/60 text-muted",
@@ -73,6 +74,31 @@ export function ErrorNote({ children }: { children: string | null }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** A labelled value on a soft background. */
+export function Tile({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-lg bg-tile px-3 py-2">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="mt-0.5 text-sm font-medium">{children}</dd>
+    </div>
+  );
+}
+
+export function CountBadge({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-brand px-1.5 text-xs font-semibold text-white tabular-nums">
+      {count > 9 ? "9+" : count}
+    </span>
   );
 }
 

@@ -6,10 +6,12 @@ import { useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Category, Condition } from "@/convex/validators";
 import { CATEGORY_LABELS, CONDITION_LABELS, options } from "@/lib/labels";
+import { toCents, toDollars } from "@/lib/money";
 import { useToday } from "@/lib/time";
 import { useSubmit } from "@/lib/use-submit";
 import { RemoveToolButton } from "./remove-tool-button";
-import { ToolCard, ToolGrid } from "./tool-card";
+import { ToolCard } from "./tool-card";
+import { LayoutToggle, ToolCollection } from "./tool-collection";
 import {
   Button,
   Dialog,
@@ -31,7 +33,10 @@ export function ListingsView() {
   return (
     <>
       <PageHeader title="My listings">
-        <Button onClick={() => setEditing("new")}>List a tool</Button>
+        <div className="flex items-center gap-3">
+          <LayoutToggle />
+          <Button onClick={() => setEditing("new")}>List a tool</Button>
+        </div>
       </PageHeader>
       {tools === undefined ? (
         <Loading />
@@ -40,12 +45,13 @@ export function ListingsView() {
           Start with the tool you use least.
         </EmptyState>
       ) : (
-        <ToolGrid>
-          {tools.map((tool) => (
+        <ToolCollection tools={tools}>
+          {(tool) => (
             <ToolCard
               key={tool._id}
               tool={tool}
               today={today}
+              minDailyPriceCents={tool.minDailyPriceCents}
               actions={
                 <>
                   <Button variant="secondary" onClick={() => setEditing(tool)}>
@@ -55,8 +61,8 @@ export function ListingsView() {
                 </>
               }
             />
-          ))}
-        </ToolGrid>
+          )}
+        </ToolCollection>
       )}
       {editing && (
         <ToolDialog
@@ -78,6 +84,7 @@ function ToolDialog({
   const createTool = useMutation(api.tools.create);
   const updateTool = useMutation(api.tools.update);
   const { submit, pending, error } = useSubmit();
+  const [negotiable, setNegotiable] = useState(tool?.negotiable ?? false);
 
   return (
     <Dialog title={tool ? "Edit listing" : "List a tool"} onClose={onClose}>
@@ -91,6 +98,10 @@ function ToolDialog({
             category: form.get("category") as Category,
             condition: form.get("condition") as Condition,
             description: String(form.get("description")),
+            dailyPriceCents: toCents(String(form.get("price"))),
+            ...(negotiable && {
+              minDailyPriceCents: toCents(String(form.get("minimum"))),
+            }),
           };
           const done = await submit(() =>
             tool
@@ -160,6 +171,57 @@ function ToolDialog({
             />
           )}
         </Field>
+        <div className="grid grid-cols-2 items-end gap-3">
+          <Field label="Price per day ($)">
+            {(id) => (
+              <input
+                id={id}
+                name="price"
+                type="number"
+                inputMode="decimal"
+                required
+                min="0"
+                max="1000"
+                step="0.01"
+                defaultValue={toDollars(tool?.dailyPriceCents ?? 0)}
+                className={inputClass}
+              />
+            )}
+          </Field>
+          {negotiable && (
+            <Field label="Lowest you accept ($)">
+              {(id) => (
+                <input
+                  id={id}
+                  name="minimum"
+                  type="number"
+                  inputMode="decimal"
+                  required
+                  min="0"
+                  max="1000"
+                  step="0.01"
+                  defaultValue={toDollars(tool?.minDailyPriceCents ?? 0)}
+                  className={inputClass}
+                />
+              )}
+            </Field>
+          )}
+        </div>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={negotiable}
+            onChange={(event) => setNegotiable(event.target.checked)}
+            className="mt-0.5 size-4 accent-brand"
+          />
+          <span>
+            Open to offers
+            <span className="block text-muted">
+              Lower offers are refused for you. Borrowers never see your lowest
+              price.
+            </span>
+          </span>
+        </label>
         <ErrorNote>{error}</ErrorNote>
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>

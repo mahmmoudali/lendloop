@@ -38,6 +38,8 @@ export const DRILL = {
   category: "power_tools",
   condition: "good",
   description: "18V with two batteries",
+  dailyPriceCents: 1000,
+  minDailyPriceCents: 700,
 } as const;
 
 export const day = (offset: number) => addDays(utcToday(), offset);

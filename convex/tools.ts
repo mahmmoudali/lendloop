@@ -1,16 +1,14 @@
-import { v } from "convex/values";
+import { v, type ObjectType } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query } from "./_generated/server";
 import { describeAvailability, openLoans } from "./lib/availability";
 import { assertDate } from "./lib/dates";
 import { appError } from "./lib/errors";
-import {
-  userMutation,
-  userQuery,
-  type UserMutationCtx,
-} from "./lib/functions";
+import { userMutation, userQuery, type UserMutationCtx } from "./lib/functions";
 import { firstName } from "./lib/names";
-import { enqueueEvent } from "./outbox";
+import { assertPrices } from "./lib/pricing";
+import { openRequests } from "./lib/requests";
+import { transitionLoan } from "./outbox";
 import { categoryValidator, conditionValidator } from "./validators";
 
 const PUBLIC_LIMIT = 60;
@@ -22,11 +20,12 @@ const toolFields = {
   category: categoryValidator,
   condition: conditionValidator,
   description: v.string(),
+  dailyPriceCents: v.number(),
+  /** Leave out to refuse offers. */
+  minDailyPriceCents: v.optional(v.number()),
 };
 
-function cleanFields<T extends { name: string; description: string }>(
-  fields: T,
-): T {
+function cleanFields(fields: ObjectType<typeof toolFields>) {
   // Collapsing whitespace also strips line breaks, which matters because the
   // name ends up in email subjects.
   const name = fields.name.replace(/\s+/g, " ").trim();
@@ -37,7 +36,14 @@ function cleanFields<T extends { name: string; description: string }>(
   if (description.length < 1 || description.length > 500) {
     throw appError("INVALID", "The description must be 1 to 500 characters.");
   }
-  return { ...fields, name, description };
+  assertPrices(fields.dailyPriceCents, fields.minDailyPriceCents);
+  return {
+    ...fields,
+    name,
+    description,
+    // Set even when undefined, so an update can switch offers off again.
+    minDailyPriceCents: fields.minDailyPriceCents,
+  };
 }
 
 async function getTool(ctx: UserMutationCtx, toolId: Id<"tools">) {
@@ -70,7 +76,10 @@ export const listPublic = query({
   },
 });
 
-/** Everything on the board. `today` is the viewer's date, for display only. */
+/**
+ * Everything the caller could borrow. Their own tools are left out, since those
+ * have their own page (`listMine`). `today` is the viewer's date, for display only.
+ */
 export const list = userQuery({
   args: { category: v.optional(categoryValidator), today: v.string() },
   handler: async (ctx, args) => {
@@ -84,21 +93,27 @@ export const list = userQuery({
           .take(BROWSE_LIMIT)
       : await ctx.db.query("tools").order("desc").take(BROWSE_LIMIT);
 
+    const mine = await openRequests(ctx, ctx.user._id);
     return await Promise.all(
-      tools.map(async (tool) => {
-        const owner = await ctx.db.get("users", tool.ownerId);
-        return {
-          _id: tool._id,
-          name: tool.name,
-          category: tool.category,
-          condition: tool.condition,
-          description: tool.description,
-          ownerName: firstName(owner?.name),
-          ownerTrusted: owner?.trustedLender ?? false,
-          isMine: tool.ownerId === ctx.user._id,
-          ...describeAvailability(await openLoans(ctx, tool._id), args.today),
-        };
-      }),
+      tools
+        .filter((tool) => tool.ownerId !== ctx.user._id)
+        .map(async (tool) => {
+          const owner = await ctx.db.get("users", tool.ownerId);
+          return {
+            _id: tool._id,
+            name: tool.name,
+            category: tool.category,
+            condition: tool.condition,
+            description: tool.description,
+            ownerName: firstName(owner?.name),
+            ownerTrusted: owner?.trustedLender ?? false,
+            dailyPriceCents: tool.dailyPriceCents ?? 0,
+            // Only whether offers are welcome. The minimum stays private.
+            negotiable: tool.minDailyPriceCents !== undefined,
+            myRequest: mine.get(tool._id) ?? null,
+            ...describeAvailability(await openLoans(ctx, tool._id), args.today),
+          };
+        }),
     );
   },
 });
@@ -119,6 +134,9 @@ export const listMine = userQuery({
         category: tool.category,
         condition: tool.condition,
         description: tool.description,
+        dailyPriceCents: tool.dailyPriceCents ?? 0,
+        negotiable: tool.minDailyPriceCents !== undefined,
+        minDailyPriceCents: tool.minDailyPriceCents ?? null,
         ...describeAvailability(await openLoans(ctx, tool._id), args.today),
       })),
     );
@@ -187,7 +205,11 @@ async function declinePending(ctx: UserMutationCtx, tool: Doc<"tools">) {
     )
     .collect();
   for (const loan of pending) {
-    await ctx.db.patch("loans", loan._id, { status: "declined" });
-    await enqueueEvent(ctx, loan._id, "loan_declined");
+    await transitionLoan(
+      ctx,
+      loan._id,
+      { status: "declined" },
+      "loan_declined",
+    );
   }
 }

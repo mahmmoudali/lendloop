@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import {
@@ -32,6 +32,9 @@ const request = (as: Member, from: number, to: number) =>
     endDate: day(to),
   });
 
+const updatesFor = async (as: Member) =>
+  (await as.query(api.loans.notifications, { today: day(0) })).updates;
+
 test("request, approve, return", async () => {
   const loanId = await request(borrower, 0, 2);
   await lender.mutation(api.loans.approve, { loanId });
@@ -44,6 +47,13 @@ test("request, approve, return", async () => {
   await expect(
     lender.mutation(api.loans.markReturned, { loanId }),
   ).rejects.toEqual(errorCode("CONFLICT"));
+});
+
+test("the board leaves out your own tools", async () => {
+  const today = day(0);
+  expect(await lender.query(api.tools.list, { today })).toEqual([]);
+  expect(await lender.query(api.tools.listMine, { today })).toHaveLength(1);
+  expect(await borrower.query(api.tools.list, { today })).toHaveLength(1);
 });
 
 test("a future booking leaves the tool available today", async () => {
@@ -105,6 +115,7 @@ test("borrowers can cancel before the start, not after", async () => {
   const upcoming = await request(borrower, 3, 4);
   await lender.mutation(api.loans.approve, { loanId: upcoming });
   await borrower.mutation(api.loans.cancel, { loanId: upcoming });
+  expect(await updatesFor(borrower)).toEqual([]);
 
   const started = await request(borrower, 0, 1);
   await lender.mutation(api.loans.approve, { loanId: started });
@@ -129,4 +140,67 @@ test("limits how many requests one person can send per day", async () => {
   await expect(request(borrower, 0, 1)).rejects.toEqual(
     errorCode("RATE_LIMITED"),
   );
+});
+
+test("the board shows your own request until it is over", async () => {
+  const mine = async (as: Member) =>
+    (await as.query(api.tools.list, { today: day(0) }))[0].myRequest;
+  const other = await signIn(t, "Sam");
+  expect(await mine(borrower)).toBeNull();
+
+  const loanId = await request(borrower, 0, 1);
+  expect(await mine(borrower)).toBe("pending");
+  expect(await mine(other)).toBeNull();
+
+  await lender.mutation(api.loans.approve, { loanId });
+  expect(await mine(borrower)).toBe("approved");
+  await expect(request(borrower, 5, 6)).rejects.toEqual(errorCode("CONFLICT"));
+
+  await lender.mutation(api.loans.markReturned, { loanId });
+  expect(await mine(borrower)).toBeNull();
+});
+
+describe("notifications", () => {
+  test("lenders see what waits for them until they answer", async () => {
+    const waiting = async () =>
+      (await lender.query(api.loans.notifications, { today: day(0) })).waiting;
+    const loanId = await request(borrower, 0, 1);
+    expect(await waiting()).toMatchObject([
+      { _id: loanId, borrowerName: "Bo", totalCents: 2000 },
+    ]);
+    await lender.mutation(api.loans.markUpdatesSeen);
+    expect(await waiting()).toHaveLength(1);
+    await lender.mutation(api.loans.decline, { loanId });
+    expect(await waiting()).toEqual([]);
+  });
+
+  test("borrowers see every answer until they look", async () => {
+    const loanId = await request(borrower, 0, 1);
+    expect(await updatesFor(borrower)).toEqual([]);
+    await lender.mutation(api.loans.approve, { loanId });
+    expect(await updatesFor(borrower)).toMatchObject([{ status: "approved" }]);
+
+    // Someone else looking at their own page changes nothing for Bo.
+    await lender.mutation(api.loans.markUpdatesSeen);
+    expect(await updatesFor(borrower)).toHaveLength(1);
+    await borrower.mutation(api.loans.markUpdatesSeen);
+    expect(await updatesFor(borrower)).toEqual([]);
+
+    await lender.mutation(api.loans.markReturned, { loanId });
+    expect(await updatesFor(borrower)).toMatchObject([{ status: "returned" }]);
+  });
+
+  test("automatic declines count as news too", async () => {
+    const other = await signIn(t, "Sam");
+    const loanId = await request(borrower, 0, 1);
+    await request(other, 1, 2);
+    await lender.mutation(api.loans.approve, { loanId });
+    expect(await updatesFor(other)).toMatchObject([{ status: "declined" }]);
+  });
+
+  test("so does a removed listing", async () => {
+    await request(borrower, 0, 1);
+    await lender.mutation(api.tools.remove, { toolId });
+    expect(await updatesFor(borrower)).toMatchObject([{ status: "declined" }]);
+  });
 });

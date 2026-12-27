@@ -1,7 +1,8 @@
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { appError } from "./lib/errors";
-import { findCurrentUser } from "./lib/functions";
+import { findCurrentUser, userMutation } from "./lib/functions";
+import { DEFAULT_NAME } from "./lib/names";
 import { roleValidator } from "./validators";
 
 /** The signed-in user's own profile, or null before `ensure` has run. */
@@ -12,6 +13,7 @@ export const me = query({
     if (!user) return null;
     return {
       name: user.name,
+      needsName: user.name === DEFAULT_NAME,
       role: user.role,
       trustedLender: user.trustedLender,
     };
@@ -39,11 +41,17 @@ export const ensure = mutation({
     if (identity.emailVerified === false) {
       throw appError("FORBIDDEN", "Please verify your email address first.");
     }
+    const existing = await findCurrentUser(ctx);
     const profile = {
-      name: identity.name?.trim() || identity.givenName?.trim() || "Neighbor",
+      // Accounts made with only an email have no name in Clerk. Keep the one
+      // they chose in the app (see `setName`).
+      name:
+        identity.name?.trim() ||
+        identity.givenName?.trim() ||
+        existing?.name ||
+        DEFAULT_NAME,
       email: identity.email.toLowerCase(),
     };
-    const existing = await findCurrentUser(ctx);
     if (!existing) {
       await ctx.db.insert("users", {
         ...profile,
@@ -57,6 +65,22 @@ export const ensure = mutation({
     ) {
       await ctx.db.patch("users", existing._id, profile);
     }
+    return null;
+  },
+});
+
+/** For accounts without a name in Clerk. */
+export const setName = userMutation({
+  args: { name: v.string() },
+  handler: async (ctx, args) => {
+    const name = args.name.replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > 40 || name === DEFAULT_NAME) {
+      throw appError("INVALID", "Please enter a name of 2 to 40 characters.");
+    }
+    if (name.includes("@")) {
+      throw appError("INVALID", "Please enter a name, not an email address.");
+    }
+    await ctx.db.patch("users", ctx.user._id, { name });
     return null;
   },
 });

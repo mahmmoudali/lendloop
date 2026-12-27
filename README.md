@@ -2,14 +2,17 @@
 
 Borrow what you need. Lend what you don't.
 
-A tool-lending board for a neighborhood. Members list tools, ask to borrow them for a date range, and get notifications and overdue reminders through n8n.
+A tool-lending board for a neighborhood. Members list tools with a daily price, ask to borrow them for a date range or make an offer, and get notifications and overdue reminders through n8n.
 
 Built with Next.js (App Router), Clerk, Convex, n8n and TypeScript.
 
 - [Setup](#setup)
 - [Try it out](#try-it-out)
 - [Architecture](#architecture)
+- [Prices and offers](#prices-and-offers)
 - [Access control](#access-control)
+- [Returns and ratings](#returns-and-ratings)
+- [In-app notifications](#in-app-notifications)
 - [The n8n integration](#the-n8n-integration)
 - [Data minimization](#data-minimization)
 - [Known limits](#known-limits)
@@ -19,7 +22,18 @@ Built with Next.js (App Router), Clerk, Convex, n8n and TypeScript.
 
 You need Node.js 22.12 or newer, Docker, and a free [Clerk](https://clerk.com) account. No Convex account, email provider or tunnel is needed: Convex runs on your machine, and all email lands in a local inbox.
 
-**1. Create a Clerk application.** In the Clerk dashboard, activate the [Convex integration](https://dashboard.clerk.com/apps/setup/convex). It makes Clerk issue tokens that Convex accepts. On the **Sessions** page, check that the claims include `name` and `email`; LendLoop needs the address to send notifications.
+**1. Create a Clerk application.** In the Clerk dashboard, activate the [Convex integration](https://dashboard.clerk.com/apps/setup/convex). It makes Clerk issue tokens that Convex accepts. Then open **Sessions**, edit the claims under **Customize session token**, and save:
+
+```json
+{
+  "aud": "convex",
+  "name": "{{user.full_name}}",
+  "email": "{{user.primary_email_address}}",
+  "email_verified": "{{user.email_verified}}"
+}
+```
+
+LendLoop sends notifications to `email`, and refuses addresses that `email_verified` marks as unverified.
 
 **2. Install, and start Convex.**
 
@@ -93,6 +107,8 @@ npm run lint
 
 ## Try it out
 
+To fill the board, sign in with both test accounts and run `npx convex run seed:tools`. It shares 20 sample tools with random prices between them.
+
 1. Sign in as two people, for example with a private window. As the first, list a tool. As the second, request it. An email to the lender appears in the inbox.
 2. Approve the request. The borrower gets an email, and both people see "Approval notification sent" on the loan.
 3. To see an overdue reminder without waiting, open the Convex dashboard, find the approved row in the `loans` table and set `endDate` to a past date. Then open **LendLoop - Overdue reminders** in n8n and choose **Execute workflow**. Run it twice: only one email is sent.
@@ -135,9 +151,19 @@ flowchart LR
 
 A borrow request and the loan it turns into are one `loans` row that moves through `pending`, `approved` and `returned`, or ends as `declined` or `cancelled`. Availability is worked out from approved loans rather than stored, so the two cannot disagree.
 
+## Prices and offers
+
+- A tool has a daily price, or is free. The total is the price times the number of days, counting the first and last day.
+- A lender can be open to offers and set the lowest daily price they accept. An offer below that is refused right away, so the lender never has to deal with it.
+- **The lowest price is private.** Borrowers only see "Open to offers", and the refusal does not say how low is too low.
+- The total is always computed in Convex. The offer is the only number taken from the browser, and it is checked.
+- The price is stored with the request, so changing a listing does not change an agreed loan.
+- Money is stored in whole cents.
+- The app agrees on a price but does not take payments. People pay in person at pickup.
+
 ## Access control
 
-Every check runs in Convex. The Next.js proxy and hidden buttons are only there for convenience.
+Every check runs in Convex. The sign-in redirect and hidden buttons are only there for convenience.
 
 - **Checks are built in, not added.** Functions are created with `userQuery`, `userMutation`, `adminQuery` or `adminMutation`. The handler cannot run before the check has passed. The exceptions are the public tool list and the two functions that load or create your own profile.
 - **Identity comes from the verified token.** No function takes a user id to say who is calling.
@@ -148,17 +174,34 @@ Every check runs in Convex. The Next.js proxy and hidden buttons are only there 
 
 Some rules worth knowing:
 
-- Only the lender can mark a loan as returned. Otherwise a borrower could switch off their own reminders.
+- "All tools" leaves out your own tools, since you cannot borrow them. They are under My listings.
+- A borrower can report a return, but only the lender can close the loan. Reminders pause while a report waits for an answer, and resume if the lender answers "Not received".
 - Approving a request declines the pending ones that overlap it.
 - An overdue tool cannot be booked until it is back.
 - An owner cannot delete a tool that is on loan. An admin can, because a bad listing may have to go right away. The loan keeps the tool's name and can still be closed.
 - One person can send 20 requests a day, because each one emails somebody.
 
+## Returns and ratings
+
+1. The borrower clicks "I returned it". The tool stays on loan.
+2. The lender confirms, or answers "Not received". When confirming, they can give one to five stars and a note.
+3. The next lender this person asks sees their average rating and how many requests they made before.
+
+Admins review ratings on the admin page. A rating counts right away, and an admin can remove or restore it. Removed ratings stay on record but no longer count.
+
+The average is worked out from the loans when it is needed, so it cannot drift from them.
+
+## In-app notifications
+
+The menu counts requests and returns waiting for your answer, and answers to your own requests that you have not seen. A card slides in when something arrives while the app is open. All of this is live through Convex and works even if n8n is down.
+
+One function, `transitionLoan`, changes a loan's status, marks it unread and queues the email in one transaction. No path can forget one of them.
+
 ## The n8n integration
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| Request notification | Webhook from Convex | Tells the lender about new and cancelled requests, and the borrower about decisions and returns |
+| Request notification | Webhook from Convex | Tells the lender about new and cancelled requests and reported returns, and the borrower about decisions and confirmed or missing returns |
 | Overdue reminders | Daily at 09:00 | Fetches overdue loans, emails each borrower, writes back the result |
 | Automation errors | Any failed run of the two above | Emails the operator and reports to the admin page |
 | Signed Convex call | The other workflows | The one place that signs and sends requests to Convex |
@@ -216,15 +259,20 @@ Two details that are easy to get wrong, and are explained inside the workflows:
 
 - **Public page:** the query returns name and category, and nothing else. No ids either.
 - **Members:** see first names only. Email addresses never reach the browser. Admins see a masked form, to tell people apart.
-- **Webhook payload:** one recipient, the tool name and the dates. The requester's first name is included only in the "new request" message, which needs it.
+- **Webhook payload:** one recipient, the tool name and the dates. The requester's first name is included only in the "new request" and "is it back?" messages, and the agreed price only in the "new request" and "approved" messages.
+- **Pickup notes:** may contain an address, so only the two people on the loan can read them. They are not sent to n8n and admins do not see them.
+- **Ratings:** a lender sees only the average and the number of earlier requests, and only while deciding. Notes are for the lender who wrote them and admins, and are not sent to n8n.
 - **Outbox:** stores no personal data. The recipient is looked up when the message is sent.
 - **n8n:** successful runs are not saved. Failed runs are deleted after 72 hours. Addresses are removed from error messages before they are reported.
 - **n8n's access:** it can fetch overdue loans, claim an event, report a result and report an error. It has no Convex key and cannot read anything else.
 
 ## Known limits
 
+- A borrower who reports a return that never happened gets no reminders until the lender answers. The lender gets an email, a card and a count for it.
+- A determined borrower could narrow down a lender's lowest price by trying many offers. Refused offers are not counted yet.
 - "Overdue" uses the UTC date. For a 09:00 run this matches the local date in most of the world, but not in time zones far ahead of UTC.
-- Lists show the newest 100 to 200 rows, without paging.
+- Tools are shown ten per page, but the browser loads up to 200 at once so that search is instant. A larger board would need paging and search in Convex.
+- Loan lists show the newest 100 to 200 rows, without paging.
 - Reminders repeat every day until the tool is returned.
 - Each run handles up to 100 reminders. Running the workflow again picks up the rest.
 

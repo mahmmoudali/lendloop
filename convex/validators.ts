@@ -32,6 +32,8 @@ export const eventTypeValidator = v.union(
   v.literal("loan_approved"),
   v.literal("loan_declined"),
   v.literal("loan_cancelled"),
+  v.literal("loan_return_reported"),
+  v.literal("loan_return_rejected"),
   v.literal("loan_returned"),
   v.literal("overdue_reminder"),
 );
@@ -49,6 +51,13 @@ export const eventStatusValidator = v.union(
   v.literal("sent"),
   v.literal("failed"),
   v.literal("skipped"),
+);
+
+/** Ratings count right away; an admin can keep or remove them afterwards. */
+export const ratingReviewValidator = v.union(
+  v.literal("new"),
+  v.literal("kept"),
+  v.literal("removed"),
 );
 
 export type Category = Infer<typeof categoryValidator>;

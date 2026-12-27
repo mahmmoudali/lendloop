@@ -7,6 +7,7 @@ import { eventLabel } from "@/lib/labels";
 import { timeAgo, useNow } from "@/lib/time";
 import { useSubmit } from "@/lib/use-submit";
 import { LoanList, LoanRow } from "./loan-row";
+import { Stars } from "./stars";
 import {
   Badge,
   Button,
@@ -34,6 +35,7 @@ export function AdminView() {
       <PageHeader title="Admin" />
       <div className="space-y-10">
         <Automations />
+        <Ratings />
         <Members />
         <AllLoans />
       </div>
@@ -129,6 +131,85 @@ function FailedEvent({
           Try again
         </Button>
       )}
+    </li>
+  );
+}
+
+type Rating = FunctionReturnType<typeof api.admin.listRatings>[number];
+
+const REVIEW_BADGES = {
+  new: { tone: "amber", label: "To review" },
+  kept: { tone: "green", label: "Kept" },
+  removed: { tone: "gray", label: "Removed" },
+} as const;
+
+function Ratings() {
+  const ratings = useQuery(api.admin.listRatings);
+  if (!ratings) return <Loading />;
+  return (
+    <Section title="Borrower ratings">
+      {ratings.length === 0 ? (
+        <EmptyState title="No ratings yet">
+          Lenders can rate a borrower when a tool comes back.
+        </EmptyState>
+      ) : (
+        <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+          {ratings.map((rating) => (
+            <RatingRow key={rating._id} rating={rating} />
+          ))}
+        </ul>
+      )}
+      <p className="mt-3 text-sm text-muted">
+        A removed rating no longer counts toward the borrower’s average.
+      </p>
+    </Section>
+  );
+}
+
+function RatingRow({ rating }: { rating: Rating }) {
+  const review = useMutation(api.admin.reviewRating);
+  const { submit, pending, error } = useSubmit();
+  const now = useNow();
+  const badge = REVIEW_BADGES[rating.review];
+  const decide = (decision: "kept" | "removed") =>
+    submit(() => review({ loanId: rating._id, decision }));
+  return (
+    <li className="flex flex-wrap items-start justify-between gap-3 px-5 py-4 text-sm">
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Stars rating={rating.rating} />
+          <span className="font-medium">{rating.borrowerName}</span>
+          <Badge tone={badge.tone}>{badge.label}</Badge>
+        </div>
+        <p className="text-muted">
+          From {rating.ownerName} for {rating.toolName},{" "}
+          {timeAgo(rating.returnedAt, now)}
+        </p>
+        {rating.note && (
+          <p className="wrap-anywhere whitespace-pre-line">{rating.note}</p>
+        )}
+        <ErrorNote>{error}</ErrorNote>
+      </div>
+      <div className="flex gap-2">
+        {rating.review !== "removed" && (
+          <Button
+            variant="danger"
+            disabled={pending}
+            onClick={() => decide("removed")}
+          >
+            Remove
+          </Button>
+        )}
+        {rating.review !== "kept" && (
+          <Button
+            variant="secondary"
+            disabled={pending}
+            onClick={() => decide("kept")}
+          >
+            {rating.review === "removed" ? "Restore" : "Keep"}
+          </Button>
+        )}
+      </div>
     </li>
   );
 }

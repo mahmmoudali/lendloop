@@ -58,7 +58,12 @@ describe("outgoing webhook", () => {
       eventId: (await events())[0]._id,
       type: "loan_requested",
       recipient: { email: "lena@example.com", firstName: "Lena" },
-      loan: { toolName: DRILL.name, startDate: day(0), endDate: day(1) },
+      loan: {
+        toolName: DRILL.name,
+        startDate: day(0),
+        endDate: day(1),
+        totalCents: 2000,
+      },
       requesterFirstName: "Bo",
     });
     const headers = new Headers(init!.headers);
